@@ -5,8 +5,8 @@ use crate::{
     decoding_commons::OutputCard,
     number_state::{BalanceCardProducer, NumberState},
     utils::{
-        field_type_name_is_account, field_type_name_is_balance, field_type_name_is_call,
-        path_to_string,
+        bytes_to_display, field_name_is_text, field_type_name_is_account,
+        field_type_name_is_balance, field_type_name_is_call, path_to_string,
     },
 };
 use scale_decode::visitor::DecodeError;
@@ -97,11 +97,11 @@ pub trait State: Send + Sync {
         false
     }
 
-    /// Renders a whole byte blob as one card: `0x`-prefixed lowercase hex, the
-    /// form hashes and bytes take in other Polkadot tools, so the user can
-    /// compare them with what they expect to sign.
+    /// Renders a whole byte blob as one card (hex by default, see
+    /// [`bytes_to_display`]). Called only when [`State::accepts_bytes`] returns
+    /// `true`: a state that overrides this must also override `accepts_bytes`.
     fn process_bytes(&self, input: Vec<u8>, indent: u32) -> Result<StateOutput, StateError> {
-        Ok(self.get_default_output(format!("0x{}", hex::encode(input)), indent))
+        Ok(self.get_default_output(bytes_to_display(&input), indent))
     }
 
     fn get_default_output(&self, input: String, indent: u32) -> StateOutput {
@@ -331,9 +331,8 @@ pub trait State: Send + Sync {
             }
         };
 
-        // Same field-name rule as the legacy decoder (`decoding_sci.rs`): the
-        // `remark` of `system.remark`/`system.remarkWithEvent` is user text.
-        let next_state: Box<dyn State> = if matches!(input.name.as_deref(), Some("remark")) {
+        // The `remark` of `system.remark`/`system.remarkWithEvent` is user text.
+        let next_state: Box<dyn State> = if input.name.as_deref().is_some_and(field_name_is_text) {
             Box::new(TextState)
         } else {
             self.get_special_state_or_default(&input.type_name, &input.extra_info)

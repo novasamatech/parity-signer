@@ -139,7 +139,7 @@ impl StateMachineParser<'_> {
 
     /// Byte blobs (`Vec<u8>`, `[u8; N]`) become one card chosen by the current
     /// state (hex, or text for `remark`-like fields) instead of one numeric card
-    /// per byte, which would be unreviewable on the signing screen.
+    /// per byte, which is hard to review on the signing screen.
     fn apply_bytes(mut self, bytes: Vec<u8>) -> Result<Self, StateError> {
         let output = self.state.process_bytes(bytes, self.indent)?;
         self.apply(output);
@@ -174,13 +174,14 @@ impl Visitor for U8Collector {
 }
 
 /// Reads `items_count` bytes of a `Vec<u8>` or `[u8; N]` through `decode_item`.
-/// The count was already checked against the remaining input in
-/// `unchecked_decode_as_type`, so the allocation is bounded by the payload size.
+/// `items_count` comes from the payload, so no memory is reserved up front from it:
+/// the buffer grows only with bytes actually read, and a length longer than
+/// the input ends with an error at the first missing byte.
 fn collect_bytes<F>(items_count: usize, mut decode_item: F) -> Result<Vec<u8>, StateError>
 where
     F: FnMut(U8Collector) -> Option<Result<u8, StateError>>,
 {
-    let mut bytes = Vec::with_capacity(items_count);
+    let mut bytes = Vec::new();
     for _ in 0..items_count {
         let byte = decode_item(U8Collector)
             .ok_or_else(|| StateError::BadInput("Unexpected end of bytes".into()))??;
@@ -238,20 +239,25 @@ impl Visitor for StateMachineParser<'_> {
                     }
                 }
                 TypeDef::Sequence(_) => {
-                    // Peek at the compact-encoded length without consuming bytes
+                    // Peek at the compact-encoded length without consuming bytes.
+                    // scale-decode reads it as `Compact<u64>`, so check it the same
+                    // way: a `Compact<u32>` peek would skip lengths above u32::MAX.
                     let mut peek_input = *input;
-                    if let Ok(parity_scale_codec::Compact(claimed_len)) =
-                        <parity_scale_codec::Compact<u32>>::decode(&mut peek_input)
-                    {
-                        let remaining_bytes = peek_input.len();
-                        if claimed_len as usize > remaining_bytes {
-                            return DecodeAsTypeResult::Decoded(Err(StateError::BadInput(
-                                format!(
-                                    "Sequence claims {} items but only {} bytes remain",
-                                    claimed_len, remaining_bytes
-                                ),
-                            )));
-                        }
+                    let claimed_len =
+                        match <parity_scale_codec::Compact<u64>>::decode(&mut peek_input) {
+                            Ok(parity_scale_codec::Compact(len)) => len,
+                            Err(_) => {
+                                return DecodeAsTypeResult::Decoded(Err(StateError::BadInput(
+                                    "Sequence length is not a valid compact".to_string(),
+                                )))
+                            }
+                        };
+                    let remaining_bytes = peek_input.len();
+                    if claimed_len > remaining_bytes as u64 {
+                        return DecodeAsTypeResult::Decoded(Err(StateError::BadInput(format!(
+                            "Sequence claims {} items but only {} bytes remain",
+                            claimed_len, remaining_bytes
+                        ))));
                     }
                 }
                 _ => {}

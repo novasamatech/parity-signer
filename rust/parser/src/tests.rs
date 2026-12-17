@@ -689,7 +689,8 @@ fn parse_extrinsic_with_deeply_nested_calls() {
 /// Builds a minimal `MetadataProof` describing a single-pallet runtime whose
 /// only call is `System::<method_name> { <field_name>: <field type> }`.
 /// `field_types` are the leaves of the field type: the first one gets type id 2
-/// and later ones ids 3, 4, ... so they can reference each other.
+/// and later ones ids 3, 4, ... so they can reference each other. Composite
+/// leaves get the path `sp_core::AccountId32`, so they decode as accounts.
 fn single_field_call_metadata_proof(
     method_name: &str,
     field_name: &str,
@@ -967,6 +968,26 @@ Extensions:
     assert_eq!(reply, reply_known);
 }
 
+fn legacy_set_code_reply(code: Vec<u8>) -> String {
+    use westend9122::runtime_types::frame_system::pallet::Call as SystemCall;
+    use westend9122::runtime_types::westend_runtime::Call;
+
+    let call = Call::System(SystemCall::set_code { code });
+    let tx = encode_call_and_params(&call, &westend9122_params());
+    parse_and_display_set(&tx, &metadata("for_tests/westend9122"), &specs()).unwrap()
+}
+
+#[test]
+fn legacy_empty_byte_sequence_as_empty_hex() {
+    let reply = legacy_set_code_reply(vec![]);
+
+    assert!(
+        reply.contains("    field_name: code,\n      default: 0x\n"),
+        "{}",
+        reply
+    );
+}
+
 #[test]
 fn legacy_byte_sequence_as_hex() {
     use westend9122::runtime_types::frame_system::pallet::Call as SystemCall;
@@ -993,4 +1014,40 @@ Extensions:
     );
 
     assert_eq!(reply, reply_known);
+}
+
+#[test]
+fn parse_byte_sequence_with_length_above_u32_is_rejected() {
+    // A `Vec<u8>` whose compact length does not fit in u32 must give a decoding
+    // error, not an allocation sized by the attacker (panic or abort).
+    let metadata = byte_sequence_metadata_proof("set_code", "code");
+    let mut call_data = vec![0u8, 7u8];
+    call_data.extend(parity_scale_codec::Compact(u64::MAX).encode());
+    call_data.extend([0xde, 0xad]);
+
+    assert!(decode_call(&mut &call_data[..], &metadata).is_err());
+}
+
+#[test]
+fn parse_truncated_byte_array_is_rejected() {
+    let metadata = single_field_call_metadata_proof(
+        "approve_as_multi",
+        "call_hash",
+        "[u8; 32]",
+        vec![byte_array_32()],
+    );
+    let mut call_data = vec![0u8, 7u8];
+    call_data.extend([0xab; 31]);
+
+    assert!(decode_call(&mut &call_data[..], &metadata).is_err());
+}
+
+#[test]
+fn parse_empty_byte_sequence_as_empty_hex() {
+    let metadata = byte_sequence_metadata_proof("set_code", "code");
+    let call_data = encode_byte_sequence_call(&[]);
+
+    let cards = decode_call(&mut &call_data[..], &metadata).unwrap();
+
+    assert_eq!(collect_default_cards(&cards), vec!["0x"]);
 }

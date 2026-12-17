@@ -21,6 +21,7 @@ use crate::decoding_commons::{
 };
 use crate::decoding_sci_ext::{special_case_era, special_case_hash, Ext, Hash, SpecialExt};
 use crate::error::{ParserDecodingError, ParserMetadataError, Result};
+use crate::utils::{bytes_to_display, field_name_is_text};
 use crate::{cards::ParserCard, Error};
 
 enum FoundBitOrder {
@@ -584,7 +585,7 @@ fn decode_bytes(data: &[u8], len: usize, indent: u32) -> Result<DecodedOut> {
     Ok(DecodedOut {
         remaining_vector: data[len..].to_vec(),
         fancy_out: vec![OutputCard {
-            card: ParserCard::Default(format!("0x{}", hex::encode(bytes))),
+            card: ParserCard::Default(bytes_to_display(bytes)),
             indent,
         }],
     })
@@ -941,7 +942,7 @@ fn process_fields(
                     },
                     indent,
                 });
-                if (field_name == "remark") || (field_name == "remark_with_event") {
+                if field_name_is_text(field_name) {
                     field_is_str = true;
                 }
             }
