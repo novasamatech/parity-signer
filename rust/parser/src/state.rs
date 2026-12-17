@@ -89,11 +89,19 @@ impl StateOutput {
 pub trait State: Send + Sync {
     fn clone_box(&self) -> Box<dyn State>;
 
-    /// Whether an upcoming byte sequence (`Vec<u8>`) holds human-readable text
-    /// and should be rendered as a single text card. The byte-sequence fast
-    /// path in `state_machine.rs` consults this flag.
-    fn expects_text(&self) -> bool {
+    /// Whether this state takes a whole byte blob (`Vec<u8>` or `[u8; N]`) at
+    /// once through [`State::process_bytes`]. States that need the bytes one by
+    /// one (e.g. `AccountState` building an address from `[u8; 32]`) keep the
+    /// default `false` and get per-item callbacks as for any other sequence.
+    fn accepts_bytes(&self) -> bool {
         false
+    }
+
+    /// Renders a whole byte blob as one card: `0x`-prefixed lowercase hex, the
+    /// form hashes and bytes take in other Polkadot tools, so the user can
+    /// compare them with what they expect to sign.
+    fn process_bytes(&self, input: Vec<u8>, indent: u32) -> Result<StateOutput, StateError> {
+        Ok(self.get_default_output(format!("0x{}", hex::encode(input)), indent))
     }
 
     fn get_default_output(&self, input: String, indent: u32) -> StateOutput {
@@ -325,10 +333,7 @@ pub trait State: Send + Sync {
 
         // Same field-name rule as the legacy decoder (`decoding_sci.rs`): the
         // `remark` of `system.remark`/`system.remarkWithEvent` is user text.
-        let next_state: Box<dyn State> = if matches!(
-            input.name.as_deref(),
-            Some("remark")
-        ) {
+        let next_state: Box<dyn State> = if matches!(input.name.as_deref(), Some("remark")) {
             Box::new(TextState)
         } else {
             self.get_special_state_or_default(&input.type_name, &input.extra_info)
@@ -435,11 +440,15 @@ impl State for DefaultState {
     fn clone_box(&self) -> Box<dyn State> {
         Box::new(self.clone())
     }
+
+    fn accepts_bytes(&self) -> bool {
+        true
+    }
 }
 
 /// Entered for fields whose bytes are human-readable text (e.g. `remark`).
-/// Behaves as [`DefaultState`] for every type except byte sequences, which the
-/// state machine renders as a single text card instead of per-byte cards.
+/// Behaves as [`DefaultState`] for every type except byte blobs, which are
+/// rendered as a single text card, or as hex when they are not valid UTF-8.
 #[derive(Debug, Clone, Default)]
 pub struct TextState;
 
@@ -448,7 +457,21 @@ impl State for TextState {
         Box::new(self.clone())
     }
 
-    fn expects_text(&self) -> bool {
+    fn accepts_bytes(&self) -> bool {
         true
+    }
+
+    fn process_bytes(&self, input: Vec<u8>, indent: u32) -> Result<StateOutput, StateError> {
+        match String::from_utf8(input) {
+            Ok(text) => Ok(StateOutput {
+                next_state: Box::new(DefaultState),
+                cards: vec![OutputCard {
+                    card: ParserCard::Text(text),
+                    indent,
+                }],
+                indent,
+            }),
+            Err(error) => DefaultState.process_bytes(error.into_bytes(), indent),
+        }
     }
 }

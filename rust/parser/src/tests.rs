@@ -687,8 +687,15 @@ fn parse_extrinsic_with_deeply_nested_calls() {
 }
 
 /// Builds a minimal `MetadataProof` describing a single-pallet runtime whose
-/// only call is `System::<method_name> { <field_name>: Vec<u8> }`.
-fn byte_sequence_metadata_proof(method_name: &str, field_name: &str) -> MetadataProof {
+/// only call is `System::<method_name> { <field_name>: <field type> }`.
+/// `field_types` are the leaves of the field type: the first one gets type id 2
+/// and later ones ids 3, 4, ... so they can reference each other.
+fn single_field_call_metadata_proof(
+    method_name: &str,
+    field_name: &str,
+    field_type_name: &str,
+    field_types: Vec<merkleized_metadata::types::TypeDef>,
+) -> MetadataProof {
     use merkleized_metadata::types::{
         EnumerationVariant, ExtrinsicMetadata, Field, Type, TypeDef, TypeRef,
     };
@@ -719,23 +726,31 @@ fn byte_sequence_metadata_proof(method_name: &str, field_name: &str) -> Metadata
             fields: vec![Field {
                 name: Some(field_name.to_string()),
                 ty: TypeRef::ById(2u32.into()),
-                type_name: Some("Vec<u8>".to_string()),
+                type_name: Some(field_type_name.to_string()),
             }],
             index: 7u32.into(),
         }),
         type_id: 1u32.into(),
     };
 
-    let byte_sequence = Type {
-        path: vec![],
-        type_def: TypeDef::Sequence(TypeRef::U8),
-        type_id: 2u32.into(),
-    };
+    let mut leaves = vec![call_enum, pallet_call_enum];
+    for (offset, type_def) in field_types.into_iter().enumerate() {
+        let path = match &type_def {
+            TypeDef::Composite(_) => vec!["sp_core".to_string(), "AccountId32".to_string()],
+            _ => vec![],
+        };
+        leaves.push(Type {
+            path,
+            type_def,
+            type_id: (2 + offset as u32).into(),
+        });
+    }
+    let leaf_indices = (0..leaves.len() as u32).collect();
 
     MetadataProof {
         proof: Proof {
-            leaves: vec![call_enum, pallet_call_enum, byte_sequence],
-            leaf_indices: vec![0, 1, 2],
+            leaves,
+            leaf_indices,
             nodes: vec![],
         },
         extrinsic: ExtrinsicMetadata {
@@ -753,6 +768,26 @@ fn byte_sequence_metadata_proof(method_name: &str, field_name: &str) -> Metadata
             token_symbol: "UNIT".to_string(),
         },
     }
+}
+
+fn byte_sequence_metadata_proof(method_name: &str, field_name: &str) -> MetadataProof {
+    use merkleized_metadata::types::{TypeDef, TypeRef};
+
+    single_field_call_metadata_proof(
+        method_name,
+        field_name,
+        "Vec<u8>",
+        vec![TypeDef::Sequence(TypeRef::U8)],
+    )
+}
+
+fn byte_array_32() -> merkleized_metadata::types::TypeDef {
+    use merkleized_metadata::types::{TypeDef, TypeDefArray, TypeRef};
+
+    TypeDef::Array(TypeDefArray {
+        len: 32,
+        type_param: TypeRef::U8,
+    })
 }
 
 fn encode_byte_sequence_call(payload: &[u8]) -> Vec<u8> {
@@ -817,4 +852,145 @@ fn parse_non_remark_byte_sequence_as_single_hex_card() {
 
     assert_eq!(collect_text_cards(&cards), Vec::<String>::new());
     assert_eq!(collect_default_cards(&cards), vec!["0xdeadbeef"]);
+}
+
+#[test]
+fn parse_byte_array_call_hash_as_single_hex_card() {
+    // `multisig.approve_as_multi { call_hash: [u8; 32] }`: the hash must be
+    // shown as one hex string the user can compare, not 32 decimal cards.
+    let metadata = single_field_call_metadata_proof(
+        "approve_as_multi",
+        "call_hash",
+        "[u8; 32]",
+        vec![byte_array_32()],
+    );
+    let mut call_data = vec![0u8, 7u8];
+    call_data.extend([0xab; 32]);
+
+    let cards = decode_call(&mut &call_data[..], &metadata).unwrap();
+
+    assert_eq!(
+        collect_default_cards(&cards),
+        vec![format!("0x{}", "ab".repeat(32))]
+    );
+}
+
+#[test]
+fn parse_account_id_array_still_rendered_as_account() {
+    // `AccountId32` wraps a `[u8; 32]`; the byte-blob path must leave it to
+    // `AccountState` so it is still shown as an address.
+    use merkleized_metadata::types::{Field, TypeDef, TypeRef};
+
+    let account_id = TypeDef::Composite(vec![Field {
+        name: None,
+        ty: TypeRef::ById(3u32.into()),
+        type_name: Some("[u8; 32]".to_string()),
+    }]);
+    let metadata = single_field_call_metadata_proof(
+        "transfer",
+        "dest",
+        "AccountId32",
+        vec![account_id, byte_array_32()],
+    );
+    let mut call_data = vec![0u8, 7u8];
+    call_data.extend([0xab; 32]);
+
+    let cards = decode_call(&mut &call_data[..], &metadata).unwrap();
+
+    assert!(
+        cards
+            .iter()
+            .any(|c| matches!(&c.card, crate::cards::ParserCard::Id { id, .. } if id.as_ref() == [0xab; 32])),
+        "AccountId32 must be rendered as an account card"
+    );
+    assert_eq!(collect_default_cards(&cards), Vec::<String>::new());
+}
+
+fn westend9122_params() -> BaseExtrinsicParams<PolkadotConfig, PlainTip> {
+    let block_hash =
+        H256::from_str("1b2b0a177ad4f3f93f9a56dae700e938a40201a5beabbda160a74c70e612c66a").unwrap();
+    BaseExtrinsicParams::<PolkadotConfig, PlainTip>::new(
+        9122,
+        7,
+        11,
+        westend_genesis(),
+        BaseExtrinsicParamsBuilder::new()
+            .tip(PlainTip::new(0))
+            .era(Era::Mortal(64, 36), block_hash),
+    )
+}
+
+const WESTEND9122_EXTENSIONS: &str = "era: Mortal, phase: 36, period: 64,
+nonce: 11,
+tip: 0 pWND,
+network: westend9122,
+tx_version: 7,
+block_hash: 1b2b0a177ad4f3f93f9a56dae700e938a40201a5beabbda160a74c70e612c66a";
+
+#[test]
+fn legacy_multisig_call_hash_as_hex() {
+    use westend9122::runtime_types::pallet_multisig::pallet::Call as MultisigCall;
+    use westend9122::runtime_types::westend_runtime::Call;
+
+    let call = Call::Multisig(MultisigCall::approve_as_multi {
+        threshold: 2,
+        other_signatories: vec![],
+        maybe_timepoint: None,
+        call_hash: [0xab; 32],
+        max_weight: 1000,
+    });
+    let tx = encode_call_and_params(&call, &westend9122_params());
+    let reply = parse_and_display_set(&tx, &metadata("for_tests/westend9122"), &specs()).unwrap();
+    let reply_known = format!(
+        "
+Method:
+
+pallet: Multisig,
+  method: approve_as_multi,
+    field_name: threshold,
+      default: 2,
+    field_name: other_signatories,
+    field_name: maybe_timepoint,
+      none: ,
+    field_name: call_hash,
+      default: 0x{},
+    field_name: max_weight,
+      default: 1000
+
+
+Extensions:
+
+{WESTEND9122_EXTENSIONS}",
+        "ab".repeat(32)
+    );
+
+    assert_eq!(reply, reply_known);
+}
+
+#[test]
+fn legacy_byte_sequence_as_hex() {
+    use westend9122::runtime_types::frame_system::pallet::Call as SystemCall;
+    use westend9122::runtime_types::westend_runtime::Call;
+
+    let call = Call::System(SystemCall::set_code {
+        code: vec![0xde, 0xad, 0xbe, 0xef],
+    });
+    let tx = encode_call_and_params(&call, &westend9122_params());
+    let reply = parse_and_display_set(&tx, &metadata("for_tests/westend9122"), &specs()).unwrap();
+    let reply_known = format!(
+        "
+Method:
+
+pallet: System,
+  method: set_code,
+    field_name: code,
+      default: 0xdeadbeef
+
+
+Extensions:
+
+{WESTEND9122_EXTENSIONS}"
+    );
+
+    assert_eq!(reply, reply_known);
 }

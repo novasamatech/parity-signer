@@ -9,11 +9,8 @@ use merkleized_metadata::{
 };
 
 use crate::{
-    cards::ParserCard,
     decoding_commons::OutputCard,
-    state::{
-        DefaultState, State, StateError, StateInputCompound, StateInputCompoundItem, StateOutput,
-    },
+    state::{State, StateError, StateInputCompound, StateInputCompoundItem, StateOutput},
 };
 
 /// Maximum allowed recursion depth to prevent stack overflow from deeply nested types.
@@ -140,6 +137,15 @@ impl StateMachineParser<'_> {
         self.indent = output.indent;
     }
 
+    /// Byte blobs (`Vec<u8>`, `[u8; N]`) become one card chosen by the current
+    /// state (hex, or text for `remark`-like fields) instead of one numeric card
+    /// per byte, which would be unreviewable on the signing screen.
+    fn apply_bytes(mut self, bytes: Vec<u8>) -> Result<Self, StateError> {
+        let output = self.state.process_bytes(bytes, self.indent)?;
+        self.apply(output);
+        Ok(self)
+    }
+
     fn push_indent(&mut self) {
         self.stack.push(self.indent);
     }
@@ -149,8 +155,8 @@ impl StateMachineParser<'_> {
     }
 }
 
-/// Minimal visitor that extracts a single `u8` — used to drain byte sequences
-/// without producing per-byte cards.
+/// Minimal visitor that extracts a single `u8` — used to drain byte blobs
+/// (`Vec<u8>`, `[u8; N]`) without producing per-byte cards.
 struct U8Collector;
 
 impl Visitor for U8Collector {
@@ -165,6 +171,22 @@ impl Visitor for U8Collector {
     ) -> Result<Self::Value<'scale, 'resolver>, Self::Error> {
         Ok(value)
     }
+}
+
+/// Reads `items_count` bytes of a `Vec<u8>` or `[u8; N]` through `decode_item`.
+/// The count was already checked against the remaining input in
+/// `unchecked_decode_as_type`, so the allocation is bounded by the payload size.
+fn collect_bytes<F>(items_count: usize, mut decode_item: F) -> Result<Vec<u8>, StateError>
+where
+    F: FnMut(U8Collector) -> Option<Result<u8, StateError>>,
+{
+    let mut bytes = Vec::with_capacity(items_count);
+    for _ in 0..items_count {
+        let byte = decode_item(U8Collector)
+            .ok_or_else(|| StateError::BadInput("Unexpected end of bytes".into()))??;
+        bytes.push(byte);
+    }
+    Ok(bytes)
 }
 
 impl Visitor for StateMachineParser<'_> {
@@ -438,37 +460,9 @@ impl Visitor for StateMachineParser<'_> {
 
         let items_count = value.remaining();
 
-        // Byte sequences (`Vec<u8>`) collapse into a single card: UTF-8 text when
-        // the current state expects text (`remark`-like fields), hex otherwise.
-        // Per-byte numeric cards would make the value unreviewable on the signing
-        // screen.
-        if matches!(item_type_id, Some(TypeRef::U8)) {
-            let mut bytes = Vec::with_capacity(items_count);
-            for _ in 0..items_count {
-                let byte = value
-                    .decode_item(U8Collector)
-                    .ok_or_else(|| StateError::BadInput("Unexpected end of sequence".into()))??;
-                bytes.push(byte);
-            }
-
-            let card = if visitor.state.expects_text() {
-                match String::from_utf8(bytes) {
-                    Ok(text) => ParserCard::Text(text),
-                    Err(error) => {
-                        ParserCard::Default(format!("0x{}", hex::encode(error.into_bytes())))
-                    }
-                }
-            } else {
-                ParserCard::Default(format!("0x{}", hex::encode(&bytes)))
-            };
-
-            visitor.cards.push(OutputCard {
-                card,
-                indent: visitor.indent,
-            });
-            visitor.state = Box::new(DefaultState);
-
-            return Ok(visitor);
+        if matches!(item_type_id, Some(TypeRef::U8)) && visitor.state.accepts_bytes() {
+            let bytes = collect_bytes(items_count, |collector| value.decode_item(collector))?;
+            return visitor.apply_bytes(bytes);
         }
 
         let input = StateInputCompound {
@@ -766,6 +760,11 @@ impl Visitor for StateMachineParser<'_> {
         });
 
         let items_count = value.remaining();
+
+        if matches!(item_type_id, Some(TypeRef::U8)) && visitor.state.accepts_bytes() {
+            let bytes = collect_bytes(items_count, |collector| value.decode_item(collector))?;
+            return visitor.apply_bytes(bytes);
+        }
 
         let input = StateInputCompound {
             name: None,

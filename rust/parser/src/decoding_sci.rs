@@ -395,6 +395,15 @@ pub(crate) fn decoding_sci_complete(
                         .types
                         .resolve(x.type_param.id)
                         .ok_or(ParserDecodingError::V14TypeNotResolved)?;
+                    if is_u8(inner_type) {
+                        let pre_vector = get_compact::<u32>(&data)?;
+                        let start = pre_vector.start_next_unit.unwrap_or(data.len());
+                        return decode_bytes(
+                            &data[start..],
+                            pre_vector.compact_found as usize,
+                            indent,
+                        );
+                    }
                     decode_type_def_sequence(
                         inner_type,
                         possible_ext,
@@ -443,6 +452,9 @@ pub(crate) fn decoding_sci_complete(
                         .types
                         .resolve(x.type_param.id)
                         .ok_or(ParserDecodingError::V14TypeNotResolved)?;
+                    if is_u8(inner_type) {
+                        return decode_bytes(&data, x.len as usize, indent);
+                    }
                     decode_type_def_array(
                         inner_type,
                         x.len,
@@ -556,6 +568,25 @@ pub(crate) fn decoding_sci_entry_point(
     Ok(DecodedOut {
         remaining_vector: decoded_out.remaining_vector,
         fancy_out,
+    })
+}
+
+fn is_u8(ty: &Type<PortableForm>) -> bool {
+    matches!(ty.type_def, TypeDef::Primitive(TypeDefPrimitive::U8))
+}
+
+/// Decodes the `len` bytes of a `Vec<u8>` (after its length prefix) or a
+/// `[u8; N]` into one `0x`-prefixed hex card. Hashes and byte arguments (e.g.
+/// the `call_hash` of `multisig.approve_as_multi`) are then shown the way other
+/// Polkadot tools show them, instead of as one decimal card per byte.
+fn decode_bytes(data: &[u8], len: usize, indent: u32) -> Result<DecodedOut> {
+    let bytes = data.get(..len).ok_or(ParserDecodingError::DataTooShort)?;
+    Ok(DecodedOut {
+        remaining_vector: data[len..].to_vec(),
+        fancy_out: vec![OutputCard {
+            card: ParserCard::Default(format!("0x{}", hex::encode(bytes))),
+            indent,
+        }],
     })
 }
 
