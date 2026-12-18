@@ -34,8 +34,17 @@ jobs:
           sudo apt update
           sudo apt install -y clang libclang-dev
 
-      - name: Install Rust stable toolchain
+      - name: Install Rust toolchain
+        id: rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          # Pinned: rustc 1.100 no longer compiles trie-db 0.24 (E0277)
+          toolchain: 1.99.1
+
+      # The container's rustup rejects the action's `rustup default --force-non-host`,
+      # which leaves the image's own toolchain active
+      - name: Make the pinned toolchain the default
+        run: rustup default ${{ steps.rust.outputs.name }}
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@27b8ea9368cf428f0bfe41b0876b1a7e809d9844 # v2.7.7
@@ -46,6 +55,9 @@ jobs:
         uses: baptiste0928/cargo-install@1cd874a5478fdca35d868ccc74640c5aabbb8f1b # v3.0.0
         with:
           crate: cargo-spellcheck
+          # Unpinned it resolves to 0.16 betas, whose dictionary flags existing docs
+          version: 0.15.7
+          locked: true
 
       - name: Install uniffi_bindgen
         uses: baptiste0928/cargo-install@1cd874a5478fdca35d868ccc74640c5aabbb8f1b # v3.0.0

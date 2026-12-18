@@ -47,7 +47,7 @@ struct TransactionCardSelector: View {
             TCNetworkInfo(content: value)
         case let .typesInfoCard(value): // Not present in new designs
             TCTypesInfo(content: value)
-        case let .textCard(text): // Markdown text field, not present on new designs
+        case let .textCard(text): // payload text, shown verbatim
             TCText(text: text)
         // Simple values - redesigned
         case let .authorCard(author):

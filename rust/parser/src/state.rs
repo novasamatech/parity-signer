@@ -5,8 +5,8 @@ use crate::{
     decoding_commons::OutputCard,
     number_state::{BalanceCardProducer, NumberState},
     utils::{
-        field_type_name_is_account, field_type_name_is_balance, field_type_name_is_call,
-        path_to_string,
+        bytes_to_display, field_name_is_remark, field_type_name_is_account,
+        field_type_name_is_balance, field_type_name_is_call, path_to_string, text_or_hex_card,
     },
 };
 use scale_decode::visitor::DecodeError;
@@ -84,10 +84,22 @@ impl StateOutput {
 /// - Calls (`call_state.rs`)
 /// - Balances and numeric values (`number_state.rs`)
 ///
+/// Byte blobs (`Vec<u8>`, `[u8; N]`) are first offered whole to
+/// [`State::process_bytes`]: [`DefaultState`] shows them as one hex card,
+/// [`TextState`] with [`text_or_hex_card`]. `TextState` is the one state chosen
+/// by field name rather than type name (see [`field_name_is_remark`]).
+///
 /// Implementation of this trait define how values are rendered, when to nest,
 /// and how to transition between different decoding contexts.
 pub trait State: Send + Sync {
     fn clone_box(&self) -> Box<dyn State>;
+
+    /// Renders a whole byte blob (`Vec<u8>` or `[u8; N]`) as one card, or
+    /// returns `None` (the default) to get the bytes one by one as for any
+    /// other sequence, e.g. `AccountState` building an address from `[u8; 32]`.
+    fn process_bytes(&self, _input: &[u8], _indent: u32) -> Option<StateOutput> {
+        None
+    }
 
     fn get_default_output(&self, input: String, indent: u32) -> StateOutput {
         let card = OutputCard {
@@ -316,8 +328,14 @@ pub trait State: Send + Sync {
             }
         };
 
-        let next_state: Box<dyn State> =
-            self.get_special_state_or_default(&input.type_name, &input.extra_info);
+        // A `remark` is matched by field name in any pallet, see
+        // `field_name_is_remark`.
+        let next_state: Box<dyn State> = if input.name.as_deref().is_some_and(field_name_is_remark)
+        {
+            Box::new(TextState)
+        } else {
+            self.get_special_state_or_default(&input.type_name, &input.extra_info)
+        };
 
         Ok(StateOutput {
             next_state,
@@ -419,5 +437,34 @@ pub struct DefaultState;
 impl State for DefaultState {
     fn clone_box(&self) -> Box<dyn State> {
         Box::new(self.clone())
+    }
+
+    fn process_bytes(&self, input: &[u8], indent: u32) -> Option<StateOutput> {
+        Some(self.get_default_output(bytes_to_display(input), indent))
+    }
+}
+
+/// Entered for a `remark` field, whose bytes are user text (see
+/// [`field_name_is_remark`]).
+/// Behaves as [`DefaultState`] for every type except a byte blob met directly
+/// under the field, which is shown with [`text_or_hex_card`]: as text, or as
+/// hex when it is not safe to show as text.
+#[derive(Debug, Clone, Default)]
+pub struct TextState;
+
+impl State for TextState {
+    fn clone_box(&self) -> Box<dyn State> {
+        Box::new(self.clone())
+    }
+
+    fn process_bytes(&self, input: &[u8], indent: u32) -> Option<StateOutput> {
+        Some(StateOutput {
+            next_state: Box::new(DefaultState),
+            cards: vec![OutputCard {
+                card: text_or_hex_card(input.to_vec()),
+                indent,
+            }],
+            indent,
+        })
     }
 }

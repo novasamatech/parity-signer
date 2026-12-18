@@ -10,8 +10,6 @@ import androidx.compose.ui.unit.dp
 import io.parity.signer.R
 import io.parity.signer.components.NetworkCard
 import io.parity.signer.components.NetworkCardModel
-import io.parity.signer.components.base.MarkdownText
-import io.parity.signer.components.base.toRichTextStr
 import io.parity.signer.screens.scan.transaction.transactionElements.*
 import io.parity.signer.uniffi.Card
 import io.parity.signer.uniffi.TransactionCard
@@ -59,7 +57,9 @@ fun TransactionElementSelector(card: TransactionCard) {
 				)
 			)
 			is Card.TypesInfoCard -> TCTypesInfo(txCard.f) // Not present in new designs
-			is Card.TextCard -> MarkdownText(txCard.f.toRichTextStr()) // Markdown text field, not present on new designs
+			// Payload text (remarks, signed messages): shown verbatim, never as Markdown,
+			// so link syntax cannot hide part of what is signed
+			is Card.TextCard -> TCNameValueElement(value = txCard.f)
 
 			// Simple values - redesigned
 			is Card.AuthorCard -> TCNameValueElement(

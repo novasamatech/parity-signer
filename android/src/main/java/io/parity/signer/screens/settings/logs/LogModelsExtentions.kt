@@ -4,6 +4,7 @@ import android.content.Context
 import io.parity.signer.R
 import io.parity.signer.domain.DateUtils
 import io.parity.signer.domain.abbreviateString
+import io.parity.signer.domain.encodeHex
 import io.parity.signer.domain.toLogDateString
 import io.parity.signer.domain.toLogTimeString
 import io.parity.signer.screens.settings.logs.items.LogsListEntryModel
@@ -137,7 +138,7 @@ fun Event.getViewMessage(context: Context): String? {
 			context.getString(
 				R.string.log_message_network_verifier,
 				verifier,
-				this.networkVerifierDisplay.genesisHash.toUByteArray()
+				this.networkVerifierDisplay.genesisHash.toUByteArray().toByteArray().encodeHex()
 			)
 		}
 		Event.ResetDangerRecord -> ""

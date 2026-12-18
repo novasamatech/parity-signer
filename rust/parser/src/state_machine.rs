@@ -137,6 +137,35 @@ impl StateMachineParser<'_> {
         self.indent = output.indent;
     }
 
+    /// Shows a byte blob (`Vec<u8>`, `[u8; N]`) as one card (hex, or text for
+    /// a `remark`) instead of one numeric card per byte. Returns
+    /// `false` when the items are not bytes or the state needs them one by one.
+    ///
+    /// The bytes are the first `items_count` of the input not decoded yet;
+    /// scale-decode skips over them once the visitor returns. `items_count`
+    /// comes from the payload: a claim longer than the input is an error, and
+    /// nothing is allocated from it.
+    fn apply_byte_blob(
+        &mut self,
+        item_type_id: Option<TypeRef>,
+        undecoded: &[u8],
+        items_count: usize,
+    ) -> Result<bool, StateError> {
+        if item_type_id != Some(TypeRef::U8) {
+            return Ok(false);
+        }
+        let bytes = undecoded
+            .get(..items_count)
+            .ok_or_else(|| StateError::BadInput("Unexpected end of bytes".into()))?;
+        match self.state.process_bytes(bytes, self.indent) {
+            Some(output) => {
+                self.apply(output);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     fn push_indent(&mut self) {
         self.stack.push(self.indent);
     }
@@ -195,20 +224,25 @@ impl Visitor for StateMachineParser<'_> {
                     }
                 }
                 TypeDef::Sequence(_) => {
-                    // Peek at the compact-encoded length without consuming bytes
+                    // Peek at the compact-encoded length without consuming bytes,
+                    // read as `Compact<u64>` as scale-decode reads it, and reject a
+                    // length longer than the input before anything is decoded.
                     let mut peek_input = *input;
-                    if let Ok(parity_scale_codec::Compact(claimed_len)) =
-                        <parity_scale_codec::Compact<u32>>::decode(&mut peek_input)
-                    {
-                        let remaining_bytes = peek_input.len();
-                        if claimed_len as usize > remaining_bytes {
-                            return DecodeAsTypeResult::Decoded(Err(StateError::BadInput(
-                                format!(
-                                    "Sequence claims {} items but only {} bytes remain",
-                                    claimed_len, remaining_bytes
-                                ),
-                            )));
-                        }
+                    let claimed_len =
+                        match <parity_scale_codec::Compact<u64>>::decode(&mut peek_input) {
+                            Ok(parity_scale_codec::Compact(len)) => len,
+                            Err(_) => {
+                                return DecodeAsTypeResult::Decoded(Err(StateError::BadInput(
+                                    "Sequence length is not a valid compact".to_string(),
+                                )))
+                            }
+                        };
+                    let remaining_bytes = peek_input.len();
+                    if claimed_len > remaining_bytes as u64 {
+                        return DecodeAsTypeResult::Decoded(Err(StateError::BadInput(format!(
+                            "Sequence claims {} items but only {} bytes remain",
+                            claimed_len, remaining_bytes
+                        ))));
                     }
                 }
                 _ => {}
@@ -416,6 +450,10 @@ impl Visitor for StateMachineParser<'_> {
         });
 
         let items_count = value.remaining();
+
+        if visitor.apply_byte_blob(item_type_id, value.bytes_from_undecoded(), items_count)? {
+            return Ok(visitor);
+        }
 
         let input = StateInputCompound {
             name: None,
@@ -712,6 +750,10 @@ impl Visitor for StateMachineParser<'_> {
         });
 
         let items_count = value.remaining();
+
+        if visitor.apply_byte_blob(item_type_id, value.bytes_from_undecoded(), items_count)? {
+            return Ok(visitor);
+        }
 
         let input = StateInputCompound {
             name: None,
