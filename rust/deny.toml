@@ -26,6 +26,15 @@ ignore = [
     "RUSTSEC-2026-0098",  # rustls-webpki 0.101 name constraints; only via jsonrpsee 0.16 in the generate_message CLI
     "RUSTSEC-2026-0099",  # rustls-webpki 0.101 wildcard name constraints; same path as above
     "RUSTSEC-2026-0104",  # rustls-webpki 0.101 CRL parsing panic; same path as above
+    "RUSTSEC-2026-0543",  # chrono unmaintained (via substrate); no maintained drop-in
+    "RUSTSEC-2026-0542",  # humantime unmaintained (via env_logger in signer); no maintained drop-in
+    "RUSTSEC-2026-0441",  # pin-utils unmaintained (via futures/substrate); no maintained drop-in
+    "RUSTSEC-2026-0620",  # curve25519-dalek 2/3 AVX-512 backend; we build only u64_backend, fix is 5.x only
+    "RUSTSEC-2026-0346",  # rustls 0.21 Debug leaks secrets; only via jsonrpsee 0.20 in the generate_message CLI (build-dependency of signer) and jsonrpsee 0.16 in subxt (tests only), fix is 0.23
+    "RUSTSEC-2026-0349",  # rustls 0.21 ServerHello downgrade; same path as above
+    "RUSTSEC-2026-0382",  # rustls-webpki 0.101 distrusted intermediates; same path as above
+    "RUSTSEC-2026-0381",  # webpki-roots 0.25 emSign roots; only via jsonrpsee 0.16 in subxt (tests only), fix is 1.x
+    "RUSTSEC-2026-0403",  # zstd-safe 5 legacy frames; via substrate sp-maybe-compressed-blob, fix is zstd-safe 7
 ]
 
 [licenses]
