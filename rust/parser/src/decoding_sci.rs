@@ -21,6 +21,7 @@ use crate::decoding_commons::{
 };
 use crate::decoding_sci_ext::{special_case_era, special_case_hash, Ext, Hash, SpecialExt};
 use crate::error::{ParserDecodingError, ParserMetadataError, Result};
+use crate::utils::{bytes_to_display, field_name_is_remark, text_or_hex_card};
 use crate::{cards::ParserCard, Error};
 
 enum FoundBitOrder {
@@ -395,6 +396,11 @@ pub(crate) fn decoding_sci_complete(
                         .types
                         .resolve(x.type_param.id)
                         .ok_or(ParserDecodingError::V14TypeNotResolved)?;
+                    if let Some(decoded) =
+                        decode_byte_blob(current_type, &data, meta_v14, indent, hex_card)?
+                    {
+                        return Ok(decoded);
+                    }
                     decode_type_def_sequence(
                         inner_type,
                         possible_ext,
@@ -443,6 +449,11 @@ pub(crate) fn decoding_sci_complete(
                         .types
                         .resolve(x.type_param.id)
                         .ok_or(ParserDecodingError::V14TypeNotResolved)?;
+                    if let Some(decoded) =
+                        decode_byte_blob(current_type, &data, meta_v14, indent, hex_card)?
+                    {
+                        return Ok(decoded);
+                    }
                     decode_type_def_array(
                         inner_type,
                         x.len,
@@ -557,6 +568,58 @@ pub(crate) fn decoding_sci_entry_point(
         remaining_vector: decoded_out.remaining_vector,
         fancy_out,
     })
+}
+
+/// If `ty` is a byte blob (`Vec<u8>` or `[u8; N]`), decodes it from the start
+/// of `data` into one card made by `card` and returns the rest of `data`;
+/// otherwise returns `None`.
+///
+/// Byte arguments use [`hex_card`], so hashes (e.g. the `call_hash` of
+/// `multisig.approve_as_multi`) are shown the way other Polkadot tools show
+/// them instead of one decimal card per byte; a `remark` uses
+/// [`text_or_hex_card`].
+fn decode_byte_blob(
+    ty: &Type<PortableForm>,
+    data: &[u8],
+    meta_v14: &RuntimeMetadataV14,
+    indent: u32,
+    card: fn(Vec<u8>) -> ParserCard,
+) -> Result<Option<DecodedOut>> {
+    let is_u8 = |id: u32| -> Result<bool> {
+        let item = meta_v14
+            .types
+            .resolve(id)
+            .ok_or(ParserDecodingError::V14TypeNotResolved)?;
+        Ok(matches!(
+            item.type_def,
+            TypeDef::Primitive(TypeDefPrimitive::U8)
+        ))
+    };
+    let (start, len) = match &ty.type_def {
+        TypeDef::Sequence(x) if is_u8(x.type_param.id)? => {
+            let prefix = get_compact::<u32>(data)?;
+            (
+                prefix.start_next_unit.unwrap_or(data.len()),
+                prefix.compact_found as usize,
+            )
+        }
+        TypeDef::Array(x) if is_u8(x.type_param.id)? => (0, x.len as usize),
+        _ => return Ok(None),
+    };
+    let bytes = data[start..]
+        .get(..len)
+        .ok_or(ParserDecodingError::DataTooShort)?;
+    Ok(Some(DecodedOut {
+        remaining_vector: data[start + len..].to_vec(),
+        fancy_out: vec![OutputCard {
+            card: card(bytes.to_vec()),
+            indent,
+        }],
+    }))
+}
+
+fn hex_card(bytes: Vec<u8>) -> ParserCard {
+    ParserCard::Default(bytes_to_display(&bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -888,7 +951,6 @@ fn process_fields(
     short_specs: &ShortSpecs,
 ) -> Result<DecodedOut> {
     let mut indent_skipped = false;
-    let mut field_is_str = false;
     let mut fancy_out: Vec<OutputCard> = Vec::new();
     for (i, x) in fields.iter().enumerate() {
         let mut field_docs = String::new();
@@ -910,9 +972,6 @@ fn process_fields(
                     },
                     indent,
                 });
-                if (field_name == "remark") || (field_name == "remark_with_event") {
-                    field_is_str = true;
-                }
             }
             None => {
                 if fields.len() > 1 {
@@ -941,22 +1000,25 @@ fn process_fields(
                 indent + 1
             }
         };
-        let after_run = {
-            if field_is_str {
-                decode_str(&data, indent)?
-            } else {
-                decoding_sci_complete(
-                    &inner_type,
-                    possible_ext,
-                    compact_flag,
-                    balance_flag,
-                    call_expectation,
-                    data,
-                    meta_v14,
-                    indent,
-                    short_specs,
-                )?
+        let text_field = match x.name.as_deref() {
+            Some(name) if field_name_is_remark(name) => {
+                decode_byte_blob(&inner_type, &data, meta_v14, indent, text_or_hex_card)?
             }
+            _ => None,
+        };
+        let after_run = match text_field {
+            Some(decoded) => decoded,
+            None => decoding_sci_complete(
+                &inner_type,
+                possible_ext,
+                compact_flag,
+                balance_flag,
+                call_expectation,
+                data,
+                meta_v14,
+                indent,
+                short_specs,
+            )?,
         };
         fancy_out.extend_from_slice(&after_run.fancy_out);
         data = after_run.remaining_vector;

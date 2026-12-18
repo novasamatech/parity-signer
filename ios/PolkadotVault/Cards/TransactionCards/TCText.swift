@@ -11,7 +11,9 @@ struct TCText: View {
     let text: String
     var body: some View {
         HStack {
-            Text(AttributedString.build(fromDocs: text) ?? AttributedString(text))
+            // Payload text (remarks, signed messages): shown verbatim, never as Markdown,
+            // so link syntax cannot hide part of what is signed
+            Text(verbatim: text)
                 .foregroundColor(.textAndIconsPrimary).font(PrimaryFont.bodyL.font)
             Spacer()
         }
