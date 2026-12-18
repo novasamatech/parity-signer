@@ -35,10 +35,16 @@ jobs:
           sudo apt install -y clang libclang-dev
 
       - name: Install Rust toolchain
+        id: rust
         uses: dtolnay/rust-toolchain@stable
         with:
           # Pinned: rustc 1.100 no longer compiles trie-db 0.24 (E0277)
           toolchain: 1.99.1
+
+      # The container's rustup rejects the action's `rustup default --force-non-host`,
+      # which leaves the image's own toolchain active
+      - name: Make the pinned toolchain the default
+        run: rustup default ${{ steps.rust.outputs.name }}
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@27b8ea9368cf428f0bfe41b0876b1a7e809d9844 # v2.7.7

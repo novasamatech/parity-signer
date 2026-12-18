@@ -46,13 +46,18 @@ runs:
         # Without the crate's lockfile cargo resolves latest deps, which need a newer rustc
         locked: true
 
-    # The Xcode .udl build rule calls $HOME/.cargo/bin/uniffi-bindgen directly,
-    # but cargo-install puts the binary under ~/.cargo-install
-    - name: Link uniffi-bindgen into ~/.cargo/bin
+    # Xcode build phases expect the rustup.rs layout: build_libsigner.sh sources
+    # ~/.cargo/env and calls ~/.cargo/bin/cargo, and the .udl build rule calls
+    # ~/.cargo/bin/uniffi-bindgen (cargo-install puts it under ~/.cargo-install).
+    # macOS images since 2026-12 ship rustup from Homebrew, which has neither.
+    - name: Link Rust tools into ~/.cargo/bin
       shell: bash
-      # macOS images since 2026-12 ship rustup from Homebrew and have no ~/.cargo/bin
       run: |
         mkdir -p "$HOME/.cargo/bin"
+        for tool in rustup cargo rustc; do
+          [ -e "$HOME/.cargo/bin/$tool" ] || ln -s "$(command -v "$tool")" "$HOME/.cargo/bin/$tool"
+        done
+        [ -f "$HOME/.cargo/env" ] || echo 'export PATH="$HOME/.cargo/bin:$PATH"' > "$HOME/.cargo/env"
         ln -sf "$(command -v uniffi-bindgen)" "$HOME/.cargo/bin/uniffi-bindgen"
 
     - name: Rust Cache

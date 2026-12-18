@@ -41,10 +41,16 @@ jobs:
           echo "build-tool-version=${BUILD_TOOL_VERSION}" >> "${GITHUB_OUTPUT}"
 
       - name: Install Rust toolchain
+        id: rust
         uses: dtolnay/rust-toolchain@stable
         with:
           # Pinned: rustc 1.100 no longer compiles trie-db 0.24 (E0277)
           toolchain: 1.99.1
+
+      # The container's rustup rejects the action's `rustup default --force-non-host`,
+      # which leaves the image's own toolchain active
+      - name: Make the pinned toolchain the default
+        run: rustup default ${{ steps.rust.outputs.name }}
 
       - name: Install uniffi_bindgen
         uses: baptiste0928/cargo-install@1cd874a5478fdca35d868ccc74640c5aabbb8f1b # v3.0.0
