@@ -33,6 +33,8 @@ runs:
     - name: Install Rust targets
       uses: dtolnay/rust-toolchain@stable
       with:
+        # Pinned: rustc 1.100 no longer compiles trie-db 0.24 (E0277)
+        toolchain: 1.99.1
         targets: x86_64-apple-ios,aarch64-apple-ios
         components: rust-std
 
@@ -48,7 +50,10 @@ runs:
     # but cargo-install puts the binary under ~/.cargo-install
     - name: Link uniffi-bindgen into ~/.cargo/bin
       shell: bash
-      run: ln -sf "$(command -v uniffi-bindgen)" "$HOME/.cargo/bin/uniffi-bindgen"
+      # macOS images since 2026-12 ship rustup from Homebrew and have no ~/.cargo/bin
+      run: |
+        mkdir -p "$HOME/.cargo/bin"
+        ln -sf "$(command -v uniffi-bindgen)" "$HOME/.cargo/bin/uniffi-bindgen"
 
     - name: Rust Cache
       uses: Swatinem/rust-cache@27b8ea9368cf428f0bfe41b0876b1a7e809d9844 # v2.7.7

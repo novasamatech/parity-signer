@@ -25,8 +25,11 @@ jobs:
           sudo apt update
           sudo apt install -y clang libclang-dev
 
-      - name: Install Rust stable toolchain
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          # Pinned: rustc 1.100 no longer compiles trie-db 0.24 (E0277)
+          toolchain: 1.99.1
 
       - name: Install cargo-nextest
         uses: baptiste0928/cargo-install@1cd874a5478fdca35d868ccc74640c5aabbb8f1b # v3.0.0
